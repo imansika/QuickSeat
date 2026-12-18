@@ -1,21 +1,32 @@
-import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom'
-import { LandingPage, SignUp, SignIn, OperatorDashboard, PaymentFailed } from './components'
-import { PassengerDashboard } from './components/PassengerDashboard/PassengerDashboard'
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  useNavigate,
+} from "react-router-dom";
+import {
+  LandingPage,
+  SignUp,
+  SignIn,
+  OperatorDashboard,
+  PaymentFailed,
+} from "./components";
+import { PassengerDashboard } from "./components/PassengerDashboard/PassengerDashboard";
 // import { SeatSelection } from './components/SeatSelection/SeatSelection'
-import { BookingConfirmation } from './components/BookingConfirmation'
-import { MyBookings } from './components/MyBookings'
-import { UserProfile } from './components/UserProfile'
-import { useAuth } from './contexts/AuthContext'
-import type { SearchData } from './components/PassengerDashboard/PassengerDashboard'
-import './App.css'
-import { Toaster } from 'react-hot-toast' 
-
+import TicketValidationDashboard from "./components/TicketValidation/validationDashboard";
+import { BookingConfirmation } from "./components/BookingConfirmation";
+import { MyBookings } from "./components/MyBookings";
+import { UserProfile } from "./components/UserProfile";
+import { useAuth } from "./contexts/AuthContext";
+import type { SearchData } from "./components/PassengerDashboard/PassengerDashboard";
+import "./App.css";
+import { Toaster } from "react-hot-toast";
 
 function App() {
   return (
-    
     <BrowserRouter>
-    <Toaster position="top-right" toastOptions={{ duration: 4000 }} />
+      <Toaster position="top-right" toastOptions={{ duration: 4000 }} />
       <AppRoutes />
     </BrowserRouter>
   );
@@ -27,35 +38,35 @@ function AppRoutes() {
 
   // Helper function to get dashboard route based on user role
   const getDashboardRoute = () => {
-    if (!userProfile) return '/dashboard';
-    return userProfile.role === 'operator' ? '/operator' : '/dashboard';
+    if (!userProfile) return "/dashboard";
+    return userProfile.role === "operator" ? "/operator" : "/dashboard";
   };
 
   const handleSearch = (data: SearchData) => {
-    console.log('Search data:', data);
+    console.log("Search data:", data);
     // TODO: Implement search results view
   };
 
   const handleViewProfile = () => {
-    navigate('/profile');
+    navigate("/profile");
   };
 
   const handleViewBookings = () => {
-    navigate('/my-bookings');
+    navigate("/my-bookings");
   };
 
   const handleLogout = async () => {
     await signOut();
-    navigate('/');
+    navigate("/");
   };
 
   const handleOperatorLogout = async () => {
     await signOut();
-    navigate('/');
+    navigate("/");
   };
 
   const handleUpdateBus = (busData?: unknown) => {
-    console.log('Update Bus:', busData);
+    console.log("Update Bus:", busData);
     // TODO: Implement bus update view
   };
 
@@ -74,33 +85,44 @@ function AppRoutes() {
   return (
     <Routes>
       {/* Landing Page */}
-      <Route path="/" element={<LandingPage onSignIn={() => navigate('/signin')} onSignUp={() => navigate('/signup')} />} />
-      
-      {/* Auth Routes */}
-      <Route path="/signin" element={<SignIn onSignUp={() => navigate('/signup')} />} />
-      <Route path="/signup" element={<SignUp />} />
-      
-      {/* Operator Dashboard - Protected Route for Operators */}
-      <Route 
-        path="/operator" 
+      <Route
+        path="/"
         element={
-          currentUser && userProfile?.role === 'operator' ? (
+          <LandingPage
+            onSignIn={() => navigate("/signin")}
+            onSignUp={() => navigate("/signup")}
+          />
+        }
+      />
+
+      {/* Auth Routes */}
+      <Route
+        path="/signin"
+        element={<SignIn onSignUp={() => navigate("/signup")} />}
+      />
+      <Route path="/signup" element={<SignUp />} />
+
+      {/* Operator Dashboard - Protected Route for Operators */}
+      <Route
+        path="/operator"
+        element={
+          currentUser && userProfile?.role === "operator" ? (
             <OperatorDashboard
               onLogout={handleOperatorLogout}
               onUpdateBus={handleUpdateBus}
             />
-          ) : currentUser && userProfile?.role !== 'operator' ? (
+          ) : currentUser && userProfile?.role !== "operator" ? (
             <Navigate to="/dashboard" replace />
           ) : (
             <Navigate to="/signin" replace />
           )
-        } 
+        }
       />
 
       <Route
         path="/operator/register-operator"
         element={
-          currentUser && userProfile?.role === 'operator' ? (
+          currentUser && userProfile?.role === "operator" ? (
             <OperatorDashboard
               onLogout={handleOperatorLogout}
               onUpdateBus={handleUpdateBus}
@@ -113,13 +135,15 @@ function AppRoutes() {
           )
         }
       />
-      
+      {/* Conductor - Ticket Validation Dashboard (unprotected for now) */}
+      <Route path="/conductor" element={<TicketValidationDashboard />} />
+
       {/* Passenger Dashboard - Protected Route */}
-      <Route 
-        path="/dashboard" 
+      <Route
+        path="/dashboard"
         element={
           currentUser ? (
-            userProfile?.role === 'operator' ? (
+            userProfile?.role === "operator" ? (
               <Navigate to="/operator" replace />
             ) : (
               <PassengerDashboard
@@ -132,15 +156,15 @@ function AppRoutes() {
           ) : (
             <Navigate to="/signin" replace />
           )
-        } 
+        }
       />
 
       {/* Alias route for passenger dashboard */}
-      <Route 
-        path="/passenger" 
+      <Route
+        path="/passenger"
         element={
           currentUser ? (
-            userProfile?.role === 'operator' ? (
+            userProfile?.role === "operator" ? (
               <Navigate to="/operator" replace />
             ) : (
               <PassengerDashboard
@@ -153,7 +177,7 @@ function AppRoutes() {
           ) : (
             <Navigate to="/signin" replace />
           )
-        } 
+        }
       />
 
       {/* Seat Selection - Protected Route
@@ -168,61 +192,50 @@ function AppRoutes() {
         } 
       /> */}
 
-
       {/* Booking Confirmation - Protected Route */}
-      <Route 
-        path="/booking-confirmation" 
+      <Route
+        path="/booking-confirmation"
         element={
           currentUser ? (
             <BookingConfirmation />
           ) : (
             <Navigate to="/signin" replace />
           )
-        } 
+        }
       />
 
-      <Route 
-        path="/payment-failed" 
+      <Route
+        path="/payment-failed"
         element={
-          currentUser ? (
-            <PaymentFailed />
-          ) : (
-            <Navigate to="/signin" replace />
-          )
-        } 
+          currentUser ? <PaymentFailed /> : <Navigate to="/signin" replace />
+        }
       />
 
       {/* My Bookings - Protected Route */}
-      <Route 
-        path="/my-bookings" 
+      <Route
+        path="/my-bookings"
         element={
-          currentUser ? (
-            <MyBookings />
-          ) : (
-            <Navigate to="/signin" replace />
-          )
-        } 
+          currentUser ? <MyBookings /> : <Navigate to="/signin" replace />
+        }
       />
 
       {/* User Profile - Protected Route */}
-      <Route 
-        path="/profile" 
+      <Route
+        path="/profile"
         element={
-          currentUser ? (
-            <UserProfile />
-          ) : (
-            <Navigate to="/signin" replace />
-          )
-        } 
+          currentUser ? <UserProfile /> : <Navigate to="/signin" replace />
+        }
       />
 
-      
       {/* Redirect authenticated users from landing to appropriate dashboard */}
       {currentUser && userProfile && (
-        <Route path="/" element={<Navigate to={getDashboardRoute()} replace />} />
+        <Route
+          path="/"
+          element={<Navigate to={getDashboardRoute()} replace />}
+        />
       )}
     </Routes>
   );
 }
 
-export default App
+export default App;
