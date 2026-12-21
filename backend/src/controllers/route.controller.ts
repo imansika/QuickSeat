@@ -4,7 +4,7 @@ import Route from '../models/Route.model';
 
 export const createRoute = async (req: AuthRequest, res: Response) => {
   try {
-    const { routeNumber, stops } = req.body;
+    const { routeNumber, stops, segmentFares } = req.body;
 
     if (!routeNumber || !Array.isArray(stops) || stops.length < 2) {
       return res.status(400).json({
@@ -24,6 +24,7 @@ export const createRoute = async (req: AuthRequest, res: Response) => {
     const route = await Route.create({
       routeNumber: routeNumber.trim(),
       stops: stops.map((stop: string) => String(stop).trim()).filter(Boolean),
+      segmentFares: Array.isArray(segmentFares) ? segmentFares : [],
     });
 
     return res.status(201).json({
@@ -63,7 +64,7 @@ export const getRoutes = async (req: AuthRequest, res: Response) => {
 export const updateRoute = async (req: AuthRequest, res: Response) => {
   try {
     const routeNumberParam = req.params.routeNumber;
-    const { stops } = req.body;
+    const { stops, segmentFares } = req.body;
 
     // Normalize routeNumber which may be string or string[] depending on Express parsing
     const routeNumber = Array.isArray(routeNumberParam) ? routeNumberParam[0] : routeNumberParam;
@@ -76,9 +77,16 @@ export const updateRoute = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ success: false, message: 'At least two stops are required' });
     }
 
+    const update: { stops: string[]; segmentFares?: unknown[] } = {
+      stops: stops.map((s: string) => String(s).trim()).filter(Boolean),
+    };
+    if (segmentFares !== undefined) {
+      update.segmentFares = Array.isArray(segmentFares) ? segmentFares : [];
+    }
+
     const route = await Route.findOneAndUpdate(
       { routeNumber: String(routeNumber).trim() },
-      { stops: stops.map((s: string) => String(s).trim()).filter(Boolean) },
+      update,
       { new: true, runValidators: true }
     );
 

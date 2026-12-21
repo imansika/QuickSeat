@@ -1,8 +1,63 @@
 import { Response } from 'express';
 import { AuthRequest } from '../middleware/auth.middleware';
 import Booking from '../models/Booking.model';
+import Bus from '../models/Bus.model';
+import Route from '../models/Route.model';
 import { User } from '../models/User.model';
 import Ticket from '../models/Ticket.model';
+
+const getValidSeatNumbers = (capacity: number, layoutType: string) => {
+  const layouts: Record<string, { left: number; right: number; aisle: boolean }> = {
+    '2x2': { left: 2, right: 2, aisle: true },
+    '1x2': { left: 1, right: 2, aisle: true },
+    '2x1': { left: 2, right: 1, aisle: true },
+    '1x3': { left: 1, right: 3, aisle: false },
+    '3x1': { left: 3, right: 1, aisle: false },
+  };
+  const layout = layouts[layoutType];
+  if (!layout || !Number.isInteger(capacity) || capacity < 1) return new Set<string>();
+
+  const seatsPerRow = layout.left + layout.right;
+  const extraLastRowSeat = layout.aisle && ['2x2', '1x2', '2x1'].includes(layoutType);
+  const maxLastRow = seatsPerRow + (extraLastRowSeat ? 1 : 0);
+  const seatNumbers = new Set<string>();
+  let remaining = capacity;
+  let rowIndex = 0;
+
+  while (remaining > 0) {
+    const rowSize = remaining <= maxLastRow ? remaining : seatsPerRow;
+    for (let seatIndex = 1; seatIndex <= rowSize; seatIndex += 1) {
+      seatNumbers.add(`${String.fromCharCode(65 + rowIndex)}${seatIndex}`);
+    }
+    remaining -= rowSize;
+    rowIndex += 1;
+  }
+
+  return seatNumbers;
+};
+
+const getRouteFare = (route: Awaited<ReturnType<typeof Route.findOne>>, origin: string, destination: string) => {
+  if (!route?.stops?.length || !route.segmentFares?.length) return null;
+
+  const normalize = (value: string) => value.trim().toLowerCase();
+  const stops = route.stops.map(normalize);
+  const originIndex = stops.indexOf(normalize(origin));
+  const destinationIndex = stops.indexOf(normalize(destination));
+  if (originIndex < 0 || destinationIndex <= originIndex) return null;
+
+  let totalFare = 0;
+  for (let index = originIndex; index < destinationIndex; index += 1) {
+    const fare = route.segmentFares.find(
+      (segment) =>
+        normalize(segment.from) === stops[index] &&
+        normalize(segment.to) === stops[index + 1]
+    )?.fare;
+    if (typeof fare !== 'number' || !Number.isFinite(fare) || fare < 0) return null;
+    totalFare += fare;
+  }
+
+  return totalFare;
+};
 
 const getUtcStartOfToday = () => {
   const now = new Date();
@@ -47,14 +102,19 @@ export const createBooking = async (req: AuthRequest, res: Response) => {
     }
 
     if (
-      !busNumber ||
-      !origin ||
-      !destination ||
-      !time ||
+      typeof busNumber !== 'string' ||
+      !busNumber.trim() ||
+      typeof origin !== 'string' ||
+      !origin.trim() ||
+      typeof destination !== 'string' ||
+      !destination.trim() ||
+      typeof time !== 'string' ||
+      !time.trim() ||
       !Array.isArray(seats) ||
       seats.length === 0 ||
       !journeyDate ||
-      totalAmount === undefined
+      totalAmount === undefined ||
+      !seats.every((seat) => typeof seat === 'string' && seat.trim())
     ) {
       return res.status(400).json({
         success: false,
@@ -70,16 +130,47 @@ export const createBooking = async (req: AuthRequest, res: Response) => {
       });
     }
 
+    const normalizedBusNumber = busNumber.trim().toUpperCase();
+    const bus = await Bus.findOne({ busNumber: normalizedBusNumber });
+    if (!bus) {
+      return res.status(400).json({ success: false, message: 'Bus not found' });
+    }
+
+    const normalizedSeats = seats.map((seat: string) => seat.trim().toUpperCase());
+    const validSeats = getValidSeatNumbers(bus.seatCapacity, bus.layoutType);
+    if (
+      new Set(normalizedSeats).size !== normalizedSeats.length ||
+      normalizedSeats.some((seat) => !validSeats.has(seat))
+    ) {
+      return res.status(400).json({ success: false, message: 'One or more seats are invalid' });
+    }
+
+    if (time.trim() !== bus.departureTime.trim()) {
+      return res.status(400).json({ success: false, message: 'Invalid departure time' });
+    }
+
+    const route = await Route.findOne({ routeNumber: bus.routeNumber });
+    const farePerSeat = getRouteFare(route, origin, destination);
+    const submittedAmount = Number(totalAmount);
+    const expectedAmount = farePerSeat === null ? null : farePerSeat * normalizedSeats.length;
+    if (
+      expectedAmount === null ||
+      !Number.isFinite(submittedAmount) ||
+      Math.round(submittedAmount * 100) !== Math.round(expectedAmount * 100)
+    ) {
+      return res.status(400).json({ success: false, message: 'Invalid booking fare' });
+    }
+
     const booking = await Booking.create({
       bookingId: generateBookingId(),
       userId: req.user.uid,
-      busNumber: String(busNumber).toUpperCase(),
+      busNumber: normalizedBusNumber,
       origin: String(origin).trim(),
       destination: String(destination).trim(),
       time: String(time).trim(),
-      seats,
+      seats: normalizedSeats,
       journeyDate: parsedDate,
-      totalAmount: Number(totalAmount),
+      totalAmount: expectedAmount,
       status: 'pending',
     });
 
