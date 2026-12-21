@@ -29,6 +29,12 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup Java for Firebase Auth emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
       - name: Install root dependencies
         run: npm ci
 
@@ -36,12 +42,35 @@ jobs:
         working-directory: ./backend
         run: npm ci
 
+      - name: Start Firebase Auth emulator
+        run: |
+          printf '%s\n' '{"emulators":{"auth":{"host":"127.0.0.1","port":9099},"ui":{"enabled":false}}}' > "$RUNNER_TEMP/firebase.json"
+
+          npx --yes firebase-tools emulators:start \
+            --only auth \
+            --project quickseat-dast-test \
+            --config "$RUNNER_TEMP/firebase.json" \
+            > "$RUNNER_TEMP/auth-emulator.log" 2>&1 &
+
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:9099/emulator/v1/projects/quickseat-dast-test/config >/dev/null; then
+              echo "Firebase Auth emulator is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Firebase Auth emulator failed to start"
+          cat "$RUNNER_TEMP/auth-emulator.log"
+          exit 1
+
       - name: Start QuickSeat backend
         working-directory: ./backend
         env:
           MONGO_URI: mongodb://127.0.0.1:27017/quickseat_dast
           FIREBASE_PROJECT_ID: quickseat-dast-test
           FIREBASE_CLIENT_EMAIL: test@quickseat-dast-test.iam.gserviceaccount.com
+          FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:9099
           PORT: 5000
           FRONTEND_URL: http://localhost:5173
           PAYHERE_SANDBOX: "true"
@@ -62,6 +91,46 @@ jobs:
           cat backend.log
           exit 1
 
+      - name: Seed R03 booking fixtures
+        working-directory: ./backend
+        env:
+          MONGO_URI: mongodb://127.0.0.1:27017/quickseat_dast
+        run: |
+          node <<'NODE'
+          const mongoose = require('mongoose');
+
+          async function seed() {
+            await mongoose.connect(process.env.MONGO_URI);
+            await mongoose.connection.collection('routes').insertOne({
+              routeNumber: 'DAST-R03',
+              stops: ['Origin', 'Destination'],
+              segmentFares: [{ from: 'Origin', to: 'Destination', fare: 500 }],
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            });
+            await mongoose.connection.collection('buses').insertOne({
+              busNumber: 'DAST-R03-BUS',
+              routeNumber: 'DAST-R03',
+              origin: 'Origin',
+              destination: 'Destination',
+              stops: [],
+              seatCapacity: 4,
+              layoutType: '2x2',
+              departureTime: '08:00',
+              operatingDays: 'daily',
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            });
+            await mongoose.disconnect();
+          }
+
+          seed().catch(async (error) => {
+            console.error(error);
+            await mongoose.disconnect();
+            process.exit(1);
+          });
+          NODE
+
       - name: Run OWASP ZAP Baseline Scan
         run: |
           mkdir -p zap-reports
@@ -76,6 +145,85 @@ jobs:
             -r zap-report.html \
             -J zap-report.json \
             -I
+
+      - name: Check R03 booking input validation
+        run: |
+          set -euo pipefail
+          mkdir -p zap-reports
+          report="zap-reports/r03-booking-input-check.txt"
+          auth_url="http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-api-key"
+
+          auth_response=$(curl -fsS -X POST "$auth_url" \
+            -H "Content-Type: application/json" \
+            -d '{"email":"r03-dast@example.test","password":"QuickSeat-Dast-2026!","returnSecureToken":true}')
+          id_token=$(jq -r '.idToken // empty' <<< "$auth_response")
+          uid=$(jq -r '.localId // empty' <<< "$auth_response")
+
+          if [[ -z "$id_token" || -z "$uid" ]]; then
+            echo "Could not create an emulator test identity" | tee "$report"
+            exit 1
+          fi
+
+          profile_payload=$(jq -cn \
+            --arg uid "$uid" \
+            '{uid:$uid,email:"r03-dast@example.test",fullName:"R03 DAST User",phone:"0712345678",role:"user"}')
+          profile_status=$(curl -sS -o "$RUNNER_TEMP/r03-profile-response.json" -w '%{http_code}' \
+            -X POST http://127.0.0.1:5000/api/users \
+            -H "Authorization: Bearer $id_token" \
+            -H "Content-Type: application/json" \
+            --data "$profile_payload")
+
+          if [[ "$profile_status" != "201" ]]; then
+            echo "Could not create the emulator test profile (HTTP $profile_status)" | tee "$report"
+            cat "$RUNNER_TEMP/r03-profile-response.json"
+            exit 1
+          fi
+
+          journey_date=$(date -u -d '+30 days' +'%Y-%m-%dT00:00:00.000Z')
+          vulnerability_found=0
+
+          check_booking() {
+            local label="$1"
+            local seats="$2"
+            local amount="$3"
+            local response_file="$RUNNER_TEMP/r03-${label}-response.json"
+
+            local payload
+            payload=$(jq -cn \
+              --arg date "$journey_date" \
+              --argjson seats "$seats" \
+              --argjson amount "$amount" \
+              '{busNumber:"DAST-R03-BUS",origin:"Origin",destination:"Destination",time:"08:00",seats:$seats,journeyDate:$date,totalAmount:$amount}')
+
+            local status
+            status=$(curl -sS -o "$response_file" -w '%{http_code}' \
+              -X POST http://127.0.0.1:5000/api/bookings \
+              -H "Authorization: Bearer $id_token" \
+              -H "Content-Type: application/json" \
+              --data "$payload")
+
+            if [[ "$status" =~ ^2 ]]; then
+              printf '%s: accepted manipulated booking data (HTTP %s)\n' "$label" "$status" | tee -a "$report"
+              vulnerability_found=1
+            elif [[ "$status" =~ ^4 ]]; then
+              printf '%s: rejected booking data (HTTP %s)\n' "$label" "$status" | tee -a "$report"
+            else
+              printf '%s: inconclusive response (HTTP %s)\n' "$label" "$status" | tee -a "$report"
+              cat "$response_file"
+              vulnerability_found=1
+            fi
+          }
+
+          echo "R03 authenticated booking validation checks" > "$report"
+          check_booking "underpriced-fare" '["A1"]' 0
+          check_booking "invalid-seat" '["NOT-A-REAL-SEAT"]' 500
+
+          if [[ "$vulnerability_found" == "1" ]]; then
+            echo "R03 check failed: booking API accepted manipulated or unverified input."
+            exit 1
+          fi
+
+          echo "R03 check passed: both manipulated booking requests were rejected."
 
       - name: Upload ZAP security report
         if: always()
